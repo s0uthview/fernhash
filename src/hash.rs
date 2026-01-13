@@ -99,43 +99,24 @@ pub unsafe fn avx2(data: &[u8], seed: u64) -> u64 {
 
     while i + 32 <= len {
         let vec = unsafe { _mm256_loadu_si256(ptr.add(i) as *const __m256i) };
-
         a0 = _mm256_add_epi64(a0, vec);
         a1 = _mm256_xor_si256(a1, vec);
         a2 = _mm256_add_epi64(a2, vec);
         a3 = _mm256_xor_si256(a3, vec);
-
         i += 32;
     }
 
-    let mut t0 = 0u64;
-    let mut t1 = 0u64;
-    let mut t2 = 0u64;
-    let mut t3 = 0u64;
+    let mut t = [0u64; 4];
 
     for j in i..len {
-        let b = unsafe { *ptr.add(j) as u64 };
-
-        match (j - i) % 4 {
-            0 => t0 |= b << (8 * ((j - i) / 4)),
-            1 => t1 |= b << (8 * ((j - i) / 4)),
-            2 => t2 |= b << (8 * ((j - i) / 4)),
-            3 => t3 |= b << (8 * ((j - i) / 4)),
-            _ => unreachable!(),
-        }
+        t[(j - i) % 4] |= (unsafe { *ptr.add(j) as u64 }) << (8 * ((j - i) / 4));
     }
 
-    let tvec = _mm256_set_epi64x(t3 as i64, t2 as i64, t1 as i64, t0 as i64);
+    let tvec = _mm256_set_epi64x(t[3] as i64, t[2] as i64, t[1] as i64, t[0] as i64);
     a0 = _mm256_add_epi64(a0, tvec);
 
     let acc = _mm256_xor_si256(_mm256_xor_si256(a0, a1), _mm256_xor_si256(a2, a3));
     let arr: [i64; 4] = unsafe { std::mem::transmute(acc) };
 
-    let mut hash = 0u64;
-
-    for &v in arr.iter() {
-        hash ^= mix(v as u64);
-    }
-
-    hash
+    arr.iter().fold(0u64, |h, &v| h ^ mix(v as u64))
 }
