@@ -11,7 +11,9 @@ pub fn fernhash(data: &[u8], seed: u64) -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") {
-            return hash::avx2(data, seed);
+            unsafe {
+                return hash::avx2(data, seed);
+            }
         }
     }
 

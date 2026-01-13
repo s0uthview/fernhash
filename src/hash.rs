@@ -1,8 +1,11 @@
 use std::ptr;
 
 #[inline(always)]
-fn mix(x: u64) -> u64 {
-    x.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(31)
+fn mix(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51afd7ed558ccd);
+    x ^= x >> 33;
+    x
 }
 
 #[inline(always)]
@@ -19,12 +22,9 @@ pub fn small(data: &[u8], seed: u64) -> u64 {
             hash ^= mix(a);
             hash = hash.wrapping_mul(0xa0761d6478bd642f);
             hash ^= mix(b);
-        } else {
+        } else if data.len() > 0 {
             let mut t = 0u64;
-
-            for i in 0..data.len() {
-                t |= (ptr.add(i).read() as u64) << (8 * i);
-            }
+            std::ptr::copy_nonoverlapping(ptr, &mut t as *mut u64 as *mut u8, data.len());
 
             hash ^= mix(t);
         }
@@ -39,9 +39,9 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
     let mut a2 = seed ^ 0x8ebc6af09c88c6e3;
     let mut a3 = seed ^ 0x589965cc75374cc3;
 
-    let mut i = 0;
-
     let len = data.len();
+
+    let mut i = 0;
 
     unsafe {
         let ptr = data.as_ptr();
@@ -70,10 +70,7 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 
         if i < len {
             let mut t = 0u64;
-
-            for j in 0..(len - i) {
-                t |= (*ptr.add(i + j) as u64) << (8 * j);
-            }
+            std::ptr::copy_nonoverlapping(ptr.add(i), &mut t as *mut u64 as *mut u8, len - i);
 
             a0 ^= mix(t);
         }
@@ -83,7 +80,8 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub fn avx2(data: &[u8], seed: u64) -> u64 {
+#[target_feature(enable = "avx2")]
+pub unsafe fn avx2(data: &[u8], seed: u64) -> u64 {
     use std::arch::x86_64::*;
 
     const A0_INIT: i64 = 0xa0761d6478bd642f_u64 as i64;
@@ -91,54 +89,54 @@ pub fn avx2(data: &[u8], seed: u64) -> u64 {
     const A2_INIT: i64 = 0x8ebc6af09c88c6e3_u64 as i64;
     const A3_INIT: i64 = 0x589965cc75374cc3_u64 as i64;
 
-    unsafe {
-        let mut a0 = _mm256_set1_epi64x(seed as i64 ^ A0_INIT);
-        let mut a1 = _mm256_set1_epi64x(seed as i64 ^ A1_INIT);
-        let mut a2 = _mm256_set1_epi64x(seed as i64 ^ A2_INIT);
-        let mut a3 = _mm256_set1_epi64x(seed as i64 ^ A3_INIT);
+    let mut a0 = _mm256_set1_epi64x(seed as i64 ^ A0_INIT);
+    let mut a1 = _mm256_set1_epi64x(seed as i64 ^ A1_INIT);
+    let mut a2 = _mm256_set1_epi64x(seed as i64 ^ A2_INIT);
+    let mut a3 = _mm256_set1_epi64x(seed as i64 ^ A3_INIT);
 
-        let mut i = 0;
-        let len = data.len();
-        let ptr = data.as_ptr();
+    let len = data.len();
+    let mut i = 0;
+    let ptr = data.as_ptr();
 
-        while i + 32 <= len {
-            let vec = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+    while i + 32 <= len {
+        let vec = unsafe { _mm256_loadu_si256(ptr.add(i) as *const __m256i) };
 
-            a0 = _mm256_add_epi64(a0, vec);
-            a1 = _mm256_xor_si256(a1, vec);
-            a2 = _mm256_add_epi64(a2, vec);
-            a3 = _mm256_xor_si256(a3, vec);
+        a0 = _mm256_add_epi64(a0, vec);
+        a1 = _mm256_xor_si256(a1, vec);
+        a2 = _mm256_add_epi64(a2, vec);
+        a3 = _mm256_xor_si256(a3, vec);
 
-            i += 32;
-        }
-
-        let mut t0 = 0u64;
-        let mut t1 = 0u64;
-        let mut t2 = 0u64;
-        let mut t3 = 0u64;
-
-        for j in i..len {
-            let b = *ptr.add(j) as u64;
-            match (j - i) % 4 {
-                0 => t0 |= b << (8 * ((j - i) / 4)),
-                1 => t1 |= b << (8 * ((j - i) / 4)),
-                2 => t2 |= b << (8 * ((j - i) / 4)),
-                3 => t3 |= b << (8 * ((j - i) / 4)),
-                _ => unreachable!(),
-            }
-        }
-
-        let tvec = _mm256_set_epi64x(t3 as i64, t2 as i64, t1 as i64, t0 as i64);
-        a0 = _mm256_add_epi64(a0, tvec);
-
-        let acc = _mm256_xor_si256(_mm256_xor_si256(a0, a1), _mm256_xor_si256(a2, a3));
-        let arr: [i64; 4] = std::mem::transmute(acc);
-
-        let mut hash = 0u64;
-        for &v in arr.iter() {
-            hash ^= mix(v as u64);
-        }
-
-        hash
+        i += 32;
     }
+
+    let mut t0 = 0u64;
+    let mut t1 = 0u64;
+    let mut t2 = 0u64;
+    let mut t3 = 0u64;
+
+    for j in i..len {
+        let b = unsafe { *ptr.add(j) as u64 };
+
+        match (j - i) % 4 {
+            0 => t0 |= b << (8 * ((j - i) / 4)),
+            1 => t1 |= b << (8 * ((j - i) / 4)),
+            2 => t2 |= b << (8 * ((j - i) / 4)),
+            3 => t3 |= b << (8 * ((j - i) / 4)),
+            _ => unreachable!(),
+        }
+    }
+
+    let tvec = _mm256_set_epi64x(t3 as i64, t2 as i64, t1 as i64, t0 as i64);
+    a0 = _mm256_add_epi64(a0, tvec);
+
+    let acc = _mm256_xor_si256(_mm256_xor_si256(a0, a1), _mm256_xor_si256(a2, a3));
+    let arr: [i64; 4] = unsafe { std::mem::transmute(acc) };
+
+    let mut hash = 0u64;
+
+    for &v in arr.iter() {
+        hash ^= mix(v as u64);
+    }
+
+    hash
 }
