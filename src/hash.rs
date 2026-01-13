@@ -10,24 +10,29 @@ fn mix(mut x: u64) -> u64 {
 
 #[inline(always)]
 pub fn small(data: &[u8], seed: u64) -> u64 {
-    let mut hash = seed ^ (data.len() as u64);
+    let len = data.len() as u64;
+    let mut hash = seed ^ len;
 
     unsafe {
         let ptr = data.as_ptr();
 
-        if data.len() >= 8 {
-            let a = ptr::read_unaligned(ptr as *const u64);
-            let b = ptr::read_unaligned(ptr.add(data.len() - 8) as *const u64);
+        let mut t0 = 0u64;
+        let mut t1 = 0u64;
 
-            hash ^= mix(a);
-            hash = hash.wrapping_mul(0xa0761d6478bd642f);
-            hash ^= mix(b);
-        } else if data.len() > 0 {
-            let mut t = 0u64;
-            ptr::copy_nonoverlapping(ptr, &mut t as *mut u64 as *mut u8, data.len());
-
-            hash ^= mix(t);
+        if len >= 8 {
+            ptr::copy_nonoverlapping(ptr, &mut t0 as *mut u64 as *mut u8, 8);
         }
+
+        if len >= 16 {
+            ptr::copy_nonoverlapping(ptr.add(len as usize - 8), &mut t1 as *mut u64 as *mut u8, 8);
+        } else if len > 8 {
+            let tail_len = (len - 8) as usize;
+            ptr::copy_nonoverlapping(ptr.add(8), &mut t1 as *mut u64 as *mut u8, tail_len);
+        }
+
+        hash ^= mix(t0);
+        hash = hash.wrapping_mul(0xa0761d6478bd642f);
+        hash ^= mix(t1);
     }
 
     mix(hash)
@@ -40,7 +45,6 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
     let mut a3 = seed ^ 0x589965cc75374cc3;
 
     let len = data.len();
-
     let mut i = 0;
 
     unsafe {
@@ -48,7 +52,8 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 
         while i + 32 <= len {
             let mut chunk = [0u64; 4];
-            std::ptr::copy_nonoverlapping(ptr.add(i), chunk.as_mut_ptr() as *mut u8, 32);
+
+            ptr::copy_nonoverlapping(ptr.add(i), chunk.as_mut_ptr() as *mut u8, 32);
 
             a0 = a0.wrapping_add(mix(chunk[0]));
             a1 ^= mix(chunk[1]);
@@ -58,21 +63,16 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
             i += 32;
         }
 
-        while i + 8 <= len {
-            let mut x = 0u64;
-            std::ptr::copy_nonoverlapping(ptr.add(i), &mut x as *mut u64 as *mut u8, 8);
+        let mut tail = [0u64; 4];
 
-            a0 = a0.wrapping_add(mix(x));
-
-            i += 8;
+        for j in i..len {
+            tail[(j - i) % 4] |= (*ptr.add(j) as u64) << (8 * ((j - i) / 4));
         }
 
-        if i < len {
-            let mut t = 0u64;
-            std::ptr::copy_nonoverlapping(ptr.add(i), &mut t as *mut u64 as *mut u8, len - i);
-
-            a0 ^= mix(t);
-        }
+        a0 = a0.wrapping_add(mix(tail[0]));
+        a1 ^= mix(tail[1]);
+        a2 = a2.wrapping_add(mix(tail[2]));
+        a3 ^= mix(tail[3]);
     }
 
     mix(a0 ^ a1 ^ a2 ^ a3)
