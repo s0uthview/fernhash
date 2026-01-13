@@ -1,0 +1,126 @@
+use std::ptr;
+
+#[inline(always)]
+fn mix(mut x: u64) -> u64 {
+    x ^= x >> 32;
+    x = x.wrapping_mul(0xd6e8_feb8_6659_fd93);
+    x ^= x >> 32;
+    x = x.wrapping_mul(0xd6e8_feb8_6659_fd93);
+
+    x ^ (x >> 32)
+}
+
+#[inline(always)]
+pub fn small(data: &[u8], seed: u64) -> u64 {
+    let mut hash = seed ^ (data.len() as u64);
+
+    unsafe {
+        let ptr = data.as_ptr();
+
+        if data.len() >= 8 {
+            let a = ptr::read_unaligned(ptr as *const u64);
+            let b = ptr::read_unaligned(ptr.add(data.len() - 8) as *const u64);
+
+            hash ^= mix(a);
+            hash = hash.wrapping_mul(0xa0761d6478bd642f);
+            hash ^= mix(b);
+        } else {
+            let mut t = 0u64;
+
+            for i in 0..data.len() {
+                t |= (ptr.add(i).read() as u64) << (8 * i);
+            }
+
+            hash ^= mix(t);
+        }
+    }
+
+    mix(hash)
+}
+
+pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
+    let mut a0 = seed ^ 0xa0761d6478bd642f;
+    let mut a1 = seed ^ 0xe7037ed1a0b428db;
+    let mut a2 = seed ^ 0x8ebc6af09c88c6e3;
+    let mut a3 = seed ^ 0x589965cc75374cc3;
+
+    let mut i = 0;
+
+    let len = data.len();
+
+    unsafe {
+        let ptr = data.as_ptr();
+        let end = ptr.add(len);
+
+        while ptr.add(i + 32) <= end {
+            let p0 = ptr::read_unaligned(ptr.add(i) as *const u64);
+            let p1 = ptr::read_unaligned(ptr.add(i + 8) as *const u64);
+            let p2 = ptr::read_unaligned(ptr.add(i + 16) as *const u64);
+            let p3 = ptr::read_unaligned(ptr.add(i + 24) as *const u64);
+
+            a0 = a0.wrapping_add(mix(p0));
+            a1 ^= mix(p1);
+            a2 = a2.wrapping_mul(0x9e3779b97f4a7c15)
+                .wrapping_add(mix(p2));
+            a3 ^= mix(p3);
+
+            i += 32;
+        }
+
+        while i + 8 <= len {
+            let p = ptr::read_unaligned(ptr.add(i) as *const u64);
+            a0 = a0.wrapping_add(mix(p));
+
+            i += 8;
+        }
+
+        if i < len {
+            let mut t = 0u64;
+
+            for j in 0..(len - i) {
+                t |= (*ptr.add(i + j) as u64) << (8 * j);
+            }
+
+            a0 ^= mix(t);
+        }
+    }
+
+    mix(a0 ^ a1 ^ a2 ^ a3)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn avx2(data: &[u8], seed: u64) -> u64 {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let mut a = _mm256_set1_epi64x(seed as i64);
+        let mut i = 0;
+
+        let len = data.len();
+        let ptr = data.as_ptr();
+
+        while i + 32 <= len {
+            let v = [
+                ptr::read_unaligned(ptr.add(i) as *const u64),
+                ptr::read_unaligned(ptr.add(i + 8) as *const u64),
+                ptr::read_unaligned(ptr.add(i + 16) as *const u64),
+                ptr::read_unaligned(ptr.add(i + 24) as *const u64),
+            ];
+            let vec = _mm256_set_epi64x(v[3] as i64, v[2] as i64, v[1] as i64, v[0] as i64);
+
+            a = _mm256_xor_si256(a, vec);
+
+            i += 32;
+        }
+
+        // reduce 256-bit acc to scalar
+        let mut s = 0u64;
+        let arr: [i64; 4] = std::mem::transmute(a);
+
+        for &v in arr.iter() {
+            s ^= mix(v as u64);
+        }
+
+        s ^ large_scalar(&data[i..], seed)
+    }
+}
