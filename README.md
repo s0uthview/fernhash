@@ -41,3 +41,5 @@ let mut map: HashMap<&str, u64, BuildFernHasher> =
 map.insert("key", 123);
 println!("Value: {:?}", map.get("key"));
 ```
+
+Feel free to check out the examples folder to get a better feel for the crate. I think ferns are really cool plants :>
