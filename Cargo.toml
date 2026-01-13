@@ -23,3 +23,7 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 [[bench]]
 name = "compare"
 harness = false
+
+[[bench]]
+name = "hash"
+harness = false
