@@ -2,6 +2,9 @@
 name = "fernhash"
 version = "0.1.0"
 edition = "2024"
+description = "A simple, fast, non-cryptographic, SIMD-optimized hash function"
+authors = ["Saoirse Josetta <saoirse@fawn.rest>"]
+license = "MIT"
 
 [profile.release]
 opt-level = 3
