@@ -91,36 +91,69 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 #[cfg(target_arch = "x86_64")]
 pub fn avx2(data: &[u8], seed: u64) -> u64 {
     use std::arch::x86_64::*;
+    use std::ptr;
+
+    // pre-cast to i64 to avoid integer literal troubles
+    const A0_INIT: i64 = 0xa0761d6478bd642f_u64 as i64;
+    const A1_INIT: i64 = 0xe7037ed1a0b428db_u64 as i64;
+    const A2_INIT: i64 = 0x8ebc6af09c88c6e3_u64 as i64;
+    const A3_INIT: i64 = 0x589965cc75374cc3_u64 as i64;
+    const MUL:    i64 = 0x9e3779b97f4a7c15_u64 as i64;
 
     unsafe {
-        let mut a = _mm256_set1_epi64x(seed as i64);
-        let mut i = 0;
+        let mut a0 = _mm256_set1_epi64x(seed as i64 ^ A0_INIT);
+        let mut a1 = _mm256_set1_epi64x(seed as i64 ^ A1_INIT);
+        let mut a2 = _mm256_set1_epi64x(seed as i64 ^ A2_INIT);
+        let mut a3 = _mm256_set1_epi64x(seed as i64 ^ A3_INIT);
 
+        let mut i = 0;
         let len = data.len();
         let ptr = data.as_ptr();
 
         while i + 32 <= len {
-            let v = [
-                ptr::read_unaligned(ptr.add(i) as *const u64),
-                ptr::read_unaligned(ptr.add(i + 8) as *const u64),
-                ptr::read_unaligned(ptr.add(i + 16) as *const u64),
-                ptr::read_unaligned(ptr.add(i + 24) as *const u64),
-            ];
-            let vec = _mm256_set_epi64x(v[3] as i64, v[2] as i64, v[1] as i64, v[0] as i64);
+            let v0 = ptr::read_unaligned(ptr.add(i) as *const u64);
+            let v1 = ptr::read_unaligned(ptr.add(i + 8) as *const u64);
+            let v2 = ptr::read_unaligned(ptr.add(i + 16) as *const u64);
+            let v3 = ptr::read_unaligned(ptr.add(i + 24) as *const u64);
 
-            a = _mm256_xor_si256(a, vec);
+            let vec = _mm256_set_epi64x(v3 as i64, v2 as i64, v1 as i64, v0 as i64);
+
+            a0 = _mm256_add_epi64(a0, _mm256_xor_si256(vec, a1));
+            a1 = _mm256_xor_si256(a1, _mm256_mullo_epi64(vec, _mm256_set1_epi64x(MUL)));
+            a2 = _mm256_add_epi64(a2, _mm256_xor_si256(vec, a3));
+            a3 = _mm256_xor_si256(a3, _mm256_mullo_epi64(vec, _mm256_set1_epi64x(A0_INIT)));
 
             i += 32;
         }
 
-        // reduce 256-bit acc to scalar
-        let mut s = 0u64;
-        let arr: [i64; 4] = std::mem::transmute(a);
+        let mut t0 = 0u64;
+        let mut t1 = 0u64;
+        let mut t2 = 0u64;
+        let mut t3 = 0u64;
+        let rem = len - i;
 
-        for &v in arr.iter() {
-            s ^= mix(v as u64);
+        for j in 0..rem {
+            let b = *ptr.add(i + j) as u64;
+            match j % 4 {
+                0 => t0 |= b << (8 * (j / 4)),
+                1 => t1 |= b << (8 * (j / 4)),
+                2 => t2 |= b << (8 * (j / 4)),
+                3 => t3 |= b << (8 * (j / 4)),
+                _ => unreachable!(),
+            }
         }
 
-        s ^ large_scalar(&data[i..], seed)
+        let tvec = _mm256_set_epi64x(t3 as i64, t2 as i64, t1 as i64, t0 as i64);
+        a0 = _mm256_add_epi64(a0, tvec);
+
+        let acc = _mm256_xor_si256(_mm256_xor_si256(a0, a1), _mm256_xor_si256(a2, a3));
+        let arr: [i64; 4] = std::mem::transmute(acc);
+
+        let mut hash = 0u64;
+        for &v in arr.iter() {
+            hash ^= mix(v as u64);
+        }
+
+        hash
     }
 }
