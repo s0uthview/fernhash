@@ -24,7 +24,7 @@ pub fn small(data: &[u8], seed: u64) -> u64 {
             hash ^= mix(b);
         } else if data.len() > 0 {
             let mut t = 0u64;
-            std::ptr::copy_nonoverlapping(ptr, &mut t as *mut u64 as *mut u8, data.len());
+            ptr::copy_nonoverlapping(ptr, &mut t as *mut u64 as *mut u8, data.len());
 
             hash ^= mix(t);
         }
@@ -45,25 +45,24 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 
     unsafe {
         let ptr = data.as_ptr();
-        let end = ptr.add(len);
 
-        while ptr.add(i + 32) <= end {
-            let p0 = ptr::read_unaligned(ptr.add(i) as *const u64);
-            let p1 = ptr::read_unaligned(ptr.add(i + 8) as *const u64);
-            let p2 = ptr::read_unaligned(ptr.add(i + 16) as *const u64);
-            let p3 = ptr::read_unaligned(ptr.add(i + 24) as *const u64);
+        while i + 32 <= len {
+            let mut chunk = [0u64; 4];
+            std::ptr::copy_nonoverlapping(ptr.add(i), chunk.as_mut_ptr() as *mut u8, 32);
 
-            a0 = a0.wrapping_add(mix(p0));
-            a1 ^= mix(p1);
-            a2 = a2.wrapping_add(mix(p2));
-            a3 ^= mix(p3);
+            a0 = a0.wrapping_add(mix(chunk[0]));
+            a1 ^= mix(chunk[1]);
+            a2 = a2.wrapping_add(mix(chunk[2]));
+            a3 ^= mix(chunk[3]);
 
             i += 32;
         }
 
         while i + 8 <= len {
-            let p = ptr::read_unaligned(ptr.add(i) as *const u64);
-            a0 = a0.wrapping_add(mix(p));
+            let mut x = 0u64;
+            std::ptr::copy_nonoverlapping(ptr.add(i), &mut x as *mut u64 as *mut u8, 8);
+
+            a0 = a0.wrapping_add(mix(x));
 
             i += 8;
         }
