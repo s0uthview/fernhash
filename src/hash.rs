@@ -10,29 +10,10 @@ fn mix(mut x: u64) -> u64 {
 
 #[inline(always)]
 pub fn small(data: &[u8], seed: u64) -> u64 {
-    let len = data.len() as u64;
-    let mut hash = seed ^ len;
+    let mut hash = seed ^ (data.len() as u64);
 
-    unsafe {
-        let ptr = data.as_ptr();
-
-        let mut t0 = 0u64;
-        let mut t1 = 0u64;
-
-        if len >= 8 {
-            ptr::copy_nonoverlapping(ptr, &mut t0 as *mut u64 as *mut u8, 8);
-        }
-
-        if len >= 16 {
-            ptr::copy_nonoverlapping(ptr.add(len as usize - 8), &mut t1 as *mut u64 as *mut u8, 8);
-        } else if len > 8 {
-            let tail_len = (len - 8) as usize;
-            ptr::copy_nonoverlapping(ptr.add(8), &mut t1 as *mut u64 as *mut u8, tail_len);
-        }
-
-        hash ^= mix(t0);
-        hash = hash.wrapping_mul(0xa0761d6478bd642f);
-        hash ^= mix(t1);
+    for &b in data {
+        hash ^= mix(b as u64).wrapping_add(hash.rotate_left(13));
     }
 
     mix(hash)
@@ -52,7 +33,6 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
 
         while i + 32 <= len {
             let mut chunk = [0u64; 4];
-
             ptr::copy_nonoverlapping(ptr.add(i), chunk.as_mut_ptr() as *mut u8, 32);
 
             a0 = a0.wrapping_add(mix(chunk[0]));
@@ -63,19 +43,16 @@ pub fn large_scalar(data: &[u8], seed: u64) -> u64 {
             i += 32;
         }
 
-        let mut tail = [0u64; 4];
+        let mut tail_hash = 0u64;
 
         for j in i..len {
-            tail[(j - i) % 4] |= (*ptr.add(j) as u64) << (8 * ((j - i) / 4));
+            tail_hash = tail_hash.wrapping_mul(0x100000001b3).wrapping_add(*ptr.add(j) as u64);
         }
 
-        a0 = a0.wrapping_add(mix(tail[0]));
-        a1 ^= mix(tail[1]);
-        a2 = a2.wrapping_add(mix(tail[2]));
-        a3 ^= mix(tail[3]);
+        a0 = a0.wrapping_add(mix(tail_hash));
     }
 
-    mix(a0 ^ a1 ^ a2 ^ a3)
+    mix(a0 ^ a1 ^ a2 ^ a3 ^ (len as u64))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -118,5 +95,5 @@ pub unsafe fn avx2(data: &[u8], seed: u64) -> u64 {
     let acc = _mm256_xor_si256(_mm256_xor_si256(a0, a1), _mm256_xor_si256(a2, a3));
     let arr: [i64; 4] = unsafe { std::mem::transmute(acc) };
 
-    arr.iter().fold(0u64, |h, &v| h ^ mix(v as u64))
+    arr.iter().enumerate().fold(len as u64, |h, (i, &v)| h ^ mix(v as u64).wrapping_add(i as u64))
 }
